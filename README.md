@@ -80,8 +80,8 @@ def main() -> None:
     h(qubits[0])
     for i in range(9):
         cx(qubits[i], qubits[i+1])
-    # measure all qubits
-    ms = measure_array(qubits)
+    # measure all qubits and wait for the results
+    ms = collect_measurements(measure_array(qubits))
     # report measurements to the results stream
     result("measurements", ms)
 
