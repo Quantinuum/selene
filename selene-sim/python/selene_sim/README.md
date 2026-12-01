@@ -47,8 +47,8 @@ def main() -> None:
     for i in range(9):
         cx(qubits[i], qubits[i+1])
 
-    # measure all qubits
-    ms = measure_array(qubits)
+    # measure all qubits and wait for the results
+    ms = collect_measurements(measure_array(qubits))
 
     # report measurements to the results stream
     result("measurements", ms)
@@ -78,7 +78,7 @@ print(shot)
 # run_shots runs efficient multi-shot simulations
 # n_processes provides multi-processing across shots
 # deterministic results can be achieved by providing a random seed
-shots = QsysShot(runner.run(
+shots = QsysResult(runner.run_shots(
     simulator=Stim(random_seed=5),
     n_qubits=10,
     n_shots=100,
