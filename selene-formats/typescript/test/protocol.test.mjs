@@ -31,6 +31,37 @@ test("custom event filters preserve other events and the original", () => {
   assert.deepEqual(document, original);
 });
 
+test("custom event filters preserve collection shape and the original", () => {
+  const document = trace.createTraces([
+    {
+      shot: 7,
+      events: [
+        { source: { kind: "UserProgram", index: 0 }, event: { kind: "Gate", gate_name: "H", qubits: [0] } },
+        opaqueRecord(1n),
+        { source: { kind: "UserProgram", index: 2 }, event: { kind: "Custom", payload: { kind: "KeyValuePairPayload", data: { name: "test" } } } },
+        { source: { kind: "Runtime", start_time: 5, end_time: 5 }, event: { kind: "FutureResult", result_id: 42, outcome: 1 } },
+      ],
+    },
+    { events: [] },
+  ]);
+  const original = structuredClone(document);
+  assert.deepEqual(trace.stripCustomEvents(document), {
+    schema_version: document.schema_version,
+    traces: [
+      { shot: 7, events: [0, 3].map(i => document.traces[0].events[i]) },
+      { events: [] },
+    ],
+  });
+  assert.deepEqual(trace.stripOpaqueCustomEvents(document), {
+    schema_version: document.schema_version,
+    traces: [
+      { shot: 7, events: [0, 2, 3].map(i => document.traces[0].events[i]) },
+      { events: [] },
+    ],
+  });
+  assert.deepEqual(document, original);
+});
+
 test("serializers reject invalid mutations to future outcomes", () => {
   const cyclic = {}; cyclic.self = cyclic;
   const serializers = [
@@ -745,6 +776,8 @@ test("shot survives constructors, serialization and filtering", () => {
     const collection = trace.createTraces([data]);
     assert.equal(trace.serializeTraceData(data).shot, shot);
     assert.equal(trace.parseTraceDocumentJson(JSON.stringify(trace.serializeTraces(collection))).traces[0].shot, shot);
+    assert.equal(trace.stripCustomEvents(collection).traces[0].shot, shot);
+    assert.equal(trace.stripOpaqueCustomEvents(collection).traces[0].shot, shot);
   }
   assert.equal(Object.hasOwn(trace.serializeTrace(trace.createTrace()), "shot"), false);
   assert.equal(Object.hasOwn(trace.serializeTraceData(trace.createTraceData()), "shot"), false);

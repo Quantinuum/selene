@@ -48,8 +48,9 @@ The `safeParseTrace` and `safeParseTraceDocument` helpers return a `ParseResult<
 
 `trace.stripCustomEvents(document)` returns a new trace without any custom events.
 `trace.stripOpaqueCustomEvents(document)` removes only opaque payloads, retaining
-structured key-value metadata. Both preserve the remaining event order and
-leave the original trace unchanged; retained event records are shared.
+structured key-value metadata. Both also work on a `Traces` collection, preserve
+the remaining event order, and leave the original unchanged; retained event
+records are shared.
 
 The `createTrace`, `createTraceData`, and `createTraces` constructors accept
 both wire inputs and normalized values. Wire parsers require hexadecimal
