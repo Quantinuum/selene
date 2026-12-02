@@ -106,6 +106,13 @@ print(shot)
 shot = QsysShot(runner.run(simulator=Stim(random_seed=5), n_qubits=10))
 print(shot)
 
+# Save the built instance for reuse in the same Selene installation.
+# The destination must not exist or must be empty.
+from selene_sim import SeleneInstance
+runner = runner.save("saved-instance")
+# Reopen it later with:
+runner = SeleneInstance.load("saved-instance")
+
 ##############################
 # add noise and run 20 shots #
 ##############################
