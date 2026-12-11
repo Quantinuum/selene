@@ -40,7 +40,13 @@ def maybe_provide_log(name, contents):
 """
 
 
-class SeleneBuildError(Exception):
+class SeleneError(Exception):
+    """
+    Parent class for all selene errors.
+    """
+
+
+class SeleneBuildError(SeleneError):
     """
     Raised when selene fails to build the user program.
     """
@@ -72,7 +78,7 @@ class SeleneBuildError(Exception):
         )
 
 
-class SeleneStartupError(Exception):
+class SeleneStartupError(SeleneError):
     """
     Raised when selene fails to start up, and closes before it
     connects to the result stream. This is is likely to be a
@@ -106,7 +112,7 @@ class SeleneStartupError(Exception):
         )
 
 
-class SeleneRuntimeError(Exception):
+class SeleneRuntimeError(SeleneError):
     """
     Raised when the user program and/or selene crash during execution,
     without a panic being issued through the results channel.
@@ -139,7 +145,7 @@ class SeleneRuntimeError(Exception):
         )
 
 
-class SelenePanicError(Exception):
+class SelenePanicError(SeleneError):
     """
     Raised when the user program issues a panic with error_code
     > 1000, i.e. all remaining shots are halted.
@@ -174,7 +180,7 @@ class SelenePanicError(Exception):
         )
 
 
-class SeleneTimeoutError(Exception):
+class SeleneTimeoutError(SeleneError):
     """
     Raised when the user program times out.
     """
