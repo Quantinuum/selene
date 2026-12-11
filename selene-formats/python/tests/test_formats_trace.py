@@ -82,6 +82,103 @@ def test_trace_document_parser_rejects_a_versionless_collection():
         parse_trace_document({"traces": []})
 
 
+def test_trace_collection_filters_preserve_shape_and_original():
+    document = parse_trace_document(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "traces": [
+                {
+                    "shot": 7,
+                    "events": [
+                        {
+                            "source": {"kind": "UserProgram", "index": 0},
+                            "event": {
+                                "kind": "Gate",
+                                "gate_name": "H",
+                                "qubits": [0],
+                            },
+                        },
+                        {
+                            "source": {
+                                "kind": "Runtime",
+                                "start_time": 1,
+                                "end_time": 2,
+                            },
+                            "event": {
+                                "kind": "Custom",
+                                "payload": {
+                                    "kind": "OpaquePayload",
+                                    "tag": "0x1",
+                                    "data": "",
+                                },
+                            },
+                        },
+                        {
+                            "source": {"kind": "ErrorModel", "index": 2},
+                            "event": {
+                                "kind": "Custom",
+                                "payload": {
+                                    "kind": "KeyValuePairPayload",
+                                    "data": {"name": "test"},
+                                },
+                            },
+                        },
+                        {
+                            "source": {
+                                "kind": "Simulator",
+                                "index": 3,
+                                "duration_ns": 4,
+                            },
+                            "event": {"kind": "Reset", "qubit": 0},
+                        },
+                    ],
+                },
+                {"events": []},
+            ],
+        }
+    )
+    assert isinstance(document, Traces)
+    original = document.model_copy(deep=True)
+    results = {
+        "filter": document.filter(lambda record: record.event.kind == "Gate"),
+        "strip_custom_events": document.strip_custom_events(),
+        "strip_opaque_custom_events": document.strip_opaque_custom_events(),
+        "get_runtime_trace": document.get_runtime_trace(),
+        "get_user_program_trace": document.get_user_program_trace(),
+        "get_error_model_trace": document.get_error_model_trace(),
+        "get_simulator_trace": document.get_simulator_trace(),
+    }
+    expected = {
+        "filter": [("UserProgram", "Gate")],
+        "strip_custom_events": [
+            ("UserProgram", "Gate"),
+            ("Simulator", "Reset"),
+        ],
+        "strip_opaque_custom_events": [
+            ("UserProgram", "Gate"),
+            ("ErrorModel", "Custom"),
+            ("Simulator", "Reset"),
+        ],
+        "get_runtime_trace": [("Runtime", "Custom")],
+        "get_user_program_trace": [("UserProgram", "Gate")],
+        "get_error_model_trace": [("ErrorModel", "Custom")],
+        "get_simulator_trace": [("Simulator", "Reset")],
+    }
+
+    for name, result in results.items():
+        assert result.schema_version == SCHEMA_VERSION
+        assert len(result.traces) == 2
+        assert [trace.shot for trace in result.traces] == [7, None]
+        assert [
+            (record.source.kind, record.event.kind)
+            for record in result.traces[0].events
+        ] == expected[name]
+        assert result.traces[1].events == []
+        assert parse_trace_document_json(result.model_dump_json()) == result
+
+    assert document == original
+
+
 def test_trace_requires_source_and_event_discriminators():
     with pytest.raises(ValidationError):
         Trace.model_validate(
@@ -310,6 +407,15 @@ def test_shot_round_trip_and_filters(shot):
     assert (
         parse_trace_document(collection.model_dump(mode="json")).traces[0].shot == shot
     )
+    for filtered in (
+        collection.strip_custom_events(),
+        collection.strip_opaque_custom_events(),
+        collection.get_runtime_trace(),
+        collection.get_user_program_trace(),
+        collection.get_error_model_trace(),
+        collection.get_simulator_trace(),
+    ):
+        assert filtered.traces[0].shot == shot
 
 
 @pytest.mark.parametrize("shot", [-1, 2**53, 1.5, True, "7"])
