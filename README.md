@@ -107,7 +107,8 @@ shot = QsysShot(runner.run(simulator=Stim(random_seed=5), n_qubits=10))
 print(shot)
 
 # Save the built instance for reuse in the same Selene installation.
-# The destination must not exist or must be empty.
+# The destination must not exist or must be empty, and the executable must be
+# contained in the instance root.
 from selene_sim import SeleneInstance
 runner = runner.save("saved-instance")
 # Reopen it later with:

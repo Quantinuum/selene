@@ -68,6 +68,122 @@ def test_save_load_round_trip_from_relative_build_dir(tmp_path, monkeypatch):
     assert _run(loaded) == expected
 
 
+def test_save_only_relocates_file_artifact_resources(tmp_path, monkeypatch):
+    root = tmp_path / "build"
+    executable = root / "artifacts" / "program"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    (root / "runs").mkdir()
+    manifest = {
+        "created_by": "selene-build 0.1",
+        "steps": [{"module": "example.steps", "class": "CompileStep"}],
+        "artifacts": [
+            {
+                "resource": "inline program text",
+                "kind": {"module": "example.kinds", "class": "ProgramStringKind"},
+                "metadata": {},
+            },
+            {
+                "resource": "artifacts/program",
+                "kind": {
+                    "module": "selene_core.build_utils.builtins.selene",
+                    "class": "SeleneExecutableKind",
+                },
+                "metadata": {},
+            },
+        ],
+        "library_search_dirs": [],
+    }
+    (root / "selene.yaml").write_text(yaml.safe_dump(manifest))
+
+    monkeypatch.chdir(root)
+    runner = SeleneInstance(
+        Path("."),
+        Path("artifacts"),
+        Path("runs"),
+        Path("artifacts/program"),
+        [],
+    )
+    destination = tmp_path / "saved"
+    runner.save(destination)
+
+    saved_manifest = yaml.safe_load((destination / "selene.yaml").read_text())
+    assert saved_manifest["created_by"] == manifest["created_by"]
+    assert saved_manifest["steps"] == manifest["steps"]
+    assert saved_manifest["artifacts"][0] == manifest["artifacts"][0]
+    assert Path(saved_manifest["artifacts"][-1]["resource"]).is_relative_to(
+        destination.resolve()
+    )
+
+
+def test_save_rejects_executable_outside_instance_root(tmp_path):
+    root = tmp_path / "build"
+    (root / "artifacts").mkdir(parents=True)
+    (root / "runs").mkdir()
+    executable = tmp_path / "external-program"
+    executable.touch()
+    (root / "selene.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "artifacts": [{"resource": str(executable)}],
+                "library_search_dirs": [],
+            }
+        )
+    )
+    runner = SeleneInstance(
+        root,
+        root / "artifacts",
+        root / "runs",
+        executable,
+        [],
+    )
+
+    with pytest.raises(ValueError, match="executable is outside its root directory"):
+        runner.save(tmp_path / "saved")
+    assert not (tmp_path / "saved").exists()
+
+
+def test_save_loaded_absolute_relative_build_relocates_executable(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "relative-build"
+    executable = root / "artifacts" / "program"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    (root / "runs").mkdir()
+    (root / "selene.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "artifacts": [{"resource": "relative-build/artifacts/program"}],
+                "library_search_dirs": [],
+            }
+        )
+    )
+
+    monkeypatch.chdir(tmp_path)
+    runner = SeleneInstance.load(root.resolve())
+    destination = tmp_path / "saved"
+    saved = runner.save(destination)
+
+    assert saved.executable.is_relative_to(destination.resolve())
+
+
+def test_load_absolute_relative_build_from_other_working_directory(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    runner = _build(build_dir=Path("relative-build"))
+    root = runner.root.resolve()
+    executable = runner.executable.resolve()
+    other_directory = tmp_path / "other"
+    other_directory.mkdir()
+
+    monkeypatch.chdir(other_directory)
+    loaded = SeleneInstance.load(root)
+
+    assert loaded.executable == executable
+
+
 def test_save_run_directories_and_invalid_destinations(tmp_path):
     runner = _build()
     assert _run(runner)

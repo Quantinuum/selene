@@ -88,7 +88,8 @@ print(shots)
 ```
 
 - We can save the built instance for reuse in the same Selene installation. The
-  destination must not exist or must be empty.
+  destination must not exist or must be empty, and the executable must be
+  contained in the instance root.
 
 ```python
 from selene_sim import SeleneInstance

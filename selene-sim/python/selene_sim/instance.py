@@ -74,6 +74,26 @@ class SeleneInstance:
         with open(self.root / "selene.yaml", "w") as fh:
             yaml.safe_dump(data, fh)
 
+    @staticmethod
+    def _resolve_artifact_resource(root: Path, resource: str) -> Path:
+        """Resolve a manifest artifact resource relative to its instance."""
+        path = Path(resource)
+        if path.is_absolute():
+            return path
+
+        resolved_root = root.resolve()
+        root_relative_path = resolved_root / path
+        if root_relative_path.exists():
+            return root_relative_path
+
+        max_prefix_length = min(len(resolved_root.parts), len(path.parts))
+        for prefix_length in range(max_prefix_length, 0, -1):
+            if resolved_root.parts[-prefix_length:] == path.parts[:prefix_length]:
+                candidate = resolved_root.joinpath(*path.parts[prefix_length:])
+                if candidate.exists():
+                    return candidate
+        return root_relative_path
+
     def save(
         self, destination: Path | str, *, include_runs: bool = False
     ) -> "SeleneInstance":
@@ -84,7 +104,8 @@ class SeleneInstance:
         environment via ``library_search_dirs``, so they must be loaded with
         the same Selene installation. When ``include_runs`` is true, run
         directories are copied as historical records; their configuration
-        files still name the original paths.
+        files still name the original paths. The executable must be contained
+        in the instance root so it can be copied with the instance.
 
         Args:
             destination: The directory in which to save the instance.
@@ -104,6 +125,14 @@ class SeleneInstance:
 
         destination = Path(destination)
         resolved_root = self.root.resolve()
+        resolved_executable = self.executable.resolve()
+        try:
+            resolved_executable.relative_to(resolved_root)
+        except ValueError:
+            raise ValueError(
+                "Cannot save a Selene instance whose executable is outside "
+                f"its root directory ({self.executable})."
+            ) from None
         resolved_destination = destination.resolve()
         if (
             resolved_destination == resolved_root
@@ -139,29 +168,40 @@ class SeleneInstance:
             with open(destination / "selene.yaml") as fh:
                 manifest = yaml.safe_load(fh)
 
-            old_roots = (
-                self.root,
-                self.root.absolute(),
-                resolved_root,
-            )
+            artifacts = manifest.get("artifacts", [])
+            if isinstance(artifacts, list):
+                for index, artifact in enumerate(artifacts):
+                    if not isinstance(artifact, dict):
+                        continue
+                    resource = artifact.get("resource")
+                    if not isinstance(resource, str):
+                        continue
 
-            def relocate_paths(value):
-                if isinstance(value, dict):
-                    return {key: relocate_paths(item) for key, item in value.items()}
-                if isinstance(value, list):
-                    return [relocate_paths(item) for item in value]
-                if isinstance(value, str):
-                    path = Path(value)
-                    for old_root in old_roots:
-                        try:
-                            relative_path = path.relative_to(old_root)
-                        except ValueError:
-                            continue
-                        return str(resolved_destination / relative_path)
-                return value
+                    kind = artifact.get("kind")
+                    kind_class = kind.get("class") if isinstance(kind, dict) else None
+                    is_file_resource = index == len(artifacts) - 1 or (
+                        isinstance(kind_class, str)
+                        and (
+                            kind_class.endswith("FileKind")
+                            or kind_class == "SeleneExecutableKind"
+                        )
+                    )
+                    if not is_file_resource:
+                        continue
+
+                    source_path = (
+                        resolved_executable
+                        if index == len(artifacts) - 1
+                        else self._resolve_artifact_resource(self.root, resource)
+                    )
+                    try:
+                        relative_path = source_path.resolve().relative_to(resolved_root)
+                    except ValueError:
+                        continue
+                    artifact["resource"] = str(resolved_destination / relative_path)
 
             with open(destination / "selene.yaml", "w") as fh:
-                yaml.safe_dump(relocate_paths(manifest), fh)
+                yaml.safe_dump(manifest, fh)
 
             return SeleneInstance.load(destination)
         except Exception:
@@ -218,7 +258,9 @@ class SeleneInstance:
                 f"({manifest_path})."
             )
 
-        executable = Path(final_artifact["resource"])
+        executable = cls._resolve_artifact_resource(
+            root, str(final_artifact["resource"])
+        )
         library_search_dirs = [
             Path(directory) for directory in manifest.get("library_search_dirs") or []
         ]
