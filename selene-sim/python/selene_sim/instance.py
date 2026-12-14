@@ -75,6 +75,213 @@ class SeleneInstance:
             yaml.safe_dump(data, fh)
 
     @staticmethod
+    def _resolve_artifact_resource(root: Path, resource: str) -> Path:
+        """Resolve a manifest artifact resource relative to its instance."""
+        path = Path(resource)
+        if path.is_absolute():
+            return path
+
+        resolved_root = root.resolve()
+        root_relative_path = resolved_root / path
+        if root_relative_path.exists():
+            return root_relative_path
+
+        max_prefix_length = min(len(resolved_root.parts), len(path.parts))
+        for prefix_length in range(max_prefix_length, 0, -1):
+            if resolved_root.parts[-prefix_length:] == path.parts[:prefix_length]:
+                candidate = resolved_root.joinpath(*path.parts[prefix_length:])
+                if candidate.exists():
+                    return candidate
+        return root_relative_path
+
+    def save(
+        self, destination: Path | str, *, include_runs: bool = False
+    ) -> "SeleneInstance":
+        """
+        Save this instance to a permanent location.
+
+        Saved instances still use the plugin libraries of the current Python
+        environment via ``library_search_dirs``, so they must be loaded with
+        the same Selene installation. When ``include_runs`` is true, run
+        directories are copied as historical records; their configuration
+        files still name the original paths. The executable must be contained
+        in the instance root so it can be copied with the instance.
+
+        Args:
+            destination: The directory in which to save the instance.
+            include_runs: Whether to include existing run directories.
+
+        Returns:
+            The saved instance, loaded from its new location.
+        """
+        self._check_health()
+
+        manifest_path = self.root / "selene.yaml"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(
+                "Cannot save Selene instance: manifest does not exist "
+                f"({manifest_path})."
+            )
+
+        destination = Path(destination)
+        resolved_root = self.root.resolve()
+        resolved_executable = self.executable.resolve()
+        try:
+            resolved_executable.relative_to(resolved_root)
+        except ValueError:
+            raise ValueError(
+                "Cannot save a Selene instance whose executable is outside "
+                f"its root directory ({self.executable})."
+            ) from None
+        resolved_destination = destination.resolve()
+        if (
+            resolved_destination == resolved_root
+            or resolved_root in resolved_destination.parents
+        ):
+            raise ValueError(
+                "Cannot save a Selene instance to its root directory or a "
+                "directory inside it."
+            )
+        if destination.exists() and (
+            not destination.is_dir() or any(destination.iterdir())
+        ):
+            raise FileExistsError(
+                "Save destination exists and is not an empty directory "
+                f"({destination})."
+            )
+
+        def ignore_runs(directory: str, names: list[str]) -> set[str]:
+            if not include_runs and Path(directory).resolve() == resolved_root:
+                return {"runs"}
+            return set()
+
+        destination_existed = destination.exists()
+
+        try:
+            shutil.copytree(
+                self.root,
+                destination,
+                dirs_exist_ok=True,
+                ignore=ignore_runs,
+            )
+
+            with open(destination / "selene.yaml") as fh:
+                manifest = yaml.safe_load(fh)
+
+            artifacts = manifest.get("artifacts", [])
+            if isinstance(artifacts, list):
+                for index, artifact in enumerate(artifacts):
+                    if not isinstance(artifact, dict):
+                        continue
+                    resource = artifact.get("resource")
+                    if not isinstance(resource, str):
+                        continue
+
+                    kind = artifact.get("kind")
+                    kind_class = kind.get("class") if isinstance(kind, dict) else None
+                    is_file_resource = index == len(artifacts) - 1 or (
+                        isinstance(kind_class, str)
+                        and (
+                            kind_class.endswith("FileKind")
+                            or kind_class == "SeleneExecutableKind"
+                        )
+                    )
+                    if not is_file_resource:
+                        continue
+
+                    source_path = (
+                        resolved_executable
+                        if index == len(artifacts) - 1
+                        else self._resolve_artifact_resource(self.root, resource)
+                    )
+                    try:
+                        relative_path = source_path.resolve().relative_to(resolved_root)
+                    except ValueError:
+                        continue
+                    artifact["resource"] = str(resolved_destination / relative_path)
+
+            with open(destination / "selene.yaml", "w") as fh:
+                yaml.safe_dump(manifest, fh)
+
+            return SeleneInstance.load(destination)
+        except Exception:
+            # Remove what was written so that a retry to the same destination
+            # is not rejected as a non-empty directory.
+            if destination_existed:
+                for path in destination.iterdir():
+                    if path.is_dir() and not path.is_symlink():
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        path.unlink(missing_ok=True)
+            else:
+                shutil.rmtree(destination, ignore_errors=True)
+            raise
+
+    @classmethod
+    def load(cls, path: Path | str) -> "SeleneInstance":
+        """
+        Load a previously built or saved Selene instance.
+
+        Args:
+            path: The root directory of the instance.
+
+        Returns:
+            The loaded instance.
+        """
+        root = Path(path)
+        manifest_path = root / "selene.yaml"
+        if not manifest_path.is_file():
+            raise FileNotFoundError(
+                "Cannot load Selene instance: manifest does not exist "
+                f"({manifest_path})."
+            )
+
+        with open(manifest_path) as fh:
+            manifest = yaml.safe_load(fh)
+
+        if not isinstance(manifest, dict):
+            raise ValueError(
+                f"Cannot load Selene instance: invalid manifest ({manifest_path})."
+            )
+
+        artifacts = manifest.get("artifacts")
+        if not isinstance(artifacts, list) or not artifacts:
+            raise ValueError(
+                "Cannot load Selene instance: manifest has no artifacts "
+                f"({manifest_path})."
+            )
+
+        final_artifact = artifacts[-1]
+        if not isinstance(final_artifact, dict) or not final_artifact.get("resource"):
+            raise ValueError(
+                "Cannot load Selene instance: final artifact has no resource "
+                f"({manifest_path})."
+            )
+
+        executable = cls._resolve_artifact_resource(
+            root, str(final_artifact["resource"])
+        )
+        library_search_dirs = [
+            Path(directory) for directory in manifest.get("library_search_dirs") or []
+        ]
+        for directory in library_search_dirs:
+            if not directory.is_dir():
+                raise FileNotFoundError(
+                    "Cannot load Selene instance: library search directory is not "
+                    f"a directory ({directory}). A saved instance must be loaded "
+                    "with the same Selene installation it was built with."
+                )
+        instance = cls(
+            root,
+            root / "artifacts",
+            root / "runs",
+            executable,
+            library_search_dirs,
+        )
+        instance._check_health()
+        return instance
+
+    @staticmethod
     def _get_component_config(
         component: SeleneComponent, default_seed: int | None
     ) -> dict:
