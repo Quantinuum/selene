@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.8](https://github.com/Quantinuum/selene/compare/selene-sim-v0.3.8...selene-sim-v0.3.8) (2026-12-14)
+
+
+### Features
+
+* add trace filtering to Traces collections ([#286](https://github.com/Quantinuum/selene/issues/286)) ([f53178f](https://github.com/Quantinuum/selene/commit/f53178fa62855fdff854266cf3e83e6a8a79f561))
+
+
+### Bug Fixes
+
+* ensure floating point precision is retained for trace (de)serialization ([#279](https://github.com/Quantinuum/selene/issues/279)) ([18cf97e](https://github.com/Quantinuum/selene/commit/18cf97ea03270de7daffc07a78edceb7b633f612))
+
 ## [0.3.8](https://github.com/Quantinuum/selene/compare/selene-sim-v0.3.8...selene-sim-v0.3.8) (2026-12-11)
 
 
