@@ -36,40 +36,44 @@ pub struct Trace {
     pub shot: Option<u64>,
 }
 
+fn is_custom_event(record: &EventRecord) -> bool {
+    matches!(record.event, Event::Custom { .. })
+}
+
+fn is_opaque_custom_event(record: &EventRecord) -> bool {
+    matches!(
+        record.event,
+        Event::Custom {
+            payload: CustomPayload::OpaquePayload { .. }
+        }
+    )
+}
+
+fn filter_events(events: &[EventRecord], predicate: fn(&EventRecord) -> bool) -> Vec<EventRecord> {
+    events
+        .iter()
+        .filter(|record| predicate(record))
+        .cloned()
+        .collect()
+}
+
 impl Trace {
-    /// Return a trace without custom events, preserving the remaining event order.
-    pub fn strip_custom_events(&self) -> Self {
+    fn filter(&self, predicate: fn(&EventRecord) -> bool) -> Self {
         Self {
             schema_version: self.schema_version,
             shot: self.shot,
-            events: self
-                .events
-                .iter()
-                .filter(|record| !matches!(record.event, Event::Custom { .. }))
-                .cloned()
-                .collect(),
+            events: filter_events(&self.events, predicate),
         }
+    }
+
+    /// Return a trace without custom events, preserving the remaining event order.
+    pub fn strip_custom_events(&self) -> Self {
+        self.filter(|record| !is_custom_event(record))
     }
 
     /// Return a trace without opaque custom events, retaining structured metadata.
     pub fn strip_opaque_custom_events(&self) -> Self {
-        Self {
-            schema_version: self.schema_version,
-            shot: self.shot,
-            events: self
-                .events
-                .iter()
-                .filter(|record| {
-                    !matches!(
-                        record.event,
-                        Event::Custom {
-                            payload: CustomPayload::OpaquePayload { .. }
-                        }
-                    )
-                })
-                .cloned()
-                .collect(),
-        }
+        self.filter(|record| !is_opaque_custom_event(record))
     }
 }
 
@@ -95,12 +99,56 @@ pub struct Traces {
     pub traces: Vec<TraceData>,
 }
 
+impl Traces {
+    fn filter(&self, predicate: fn(&EventRecord) -> bool) -> Self {
+        Self {
+            schema_version: self.schema_version,
+            traces: self
+                .traces
+                .iter()
+                .map(|trace| TraceData {
+                    shot: trace.shot,
+                    events: filter_events(&trace.events, predicate),
+                })
+                .collect(),
+        }
+    }
+
+    /// Return a collection without custom events, preserving trace and event order.
+    pub fn strip_custom_events(&self) -> Self {
+        self.filter(|record| !is_custom_event(record))
+    }
+
+    /// Return a collection without opaque custom events, retaining structured metadata.
+    pub fn strip_opaque_custom_events(&self) -> Self {
+        self.filter(|record| !is_opaque_custom_event(record))
+    }
+}
+
 /// Either top-level document shape accepted by the trace protocol schema.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum TraceDocument {
     Trace(Trace),
     Traces(Traces),
+}
+
+impl TraceDocument {
+    /// Return the document without custom events, preserving its top-level shape.
+    pub fn strip_custom_events(&self) -> Self {
+        match self {
+            Self::Trace(trace) => Self::Trace(trace.strip_custom_events()),
+            Self::Traces(traces) => Self::Traces(traces.strip_custom_events()),
+        }
+    }
+
+    /// Return the document without opaque custom events, preserving structured metadata.
+    pub fn strip_opaque_custom_events(&self) -> Self {
+        match self {
+            Self::Trace(trace) => Self::Trace(trace.strip_opaque_custom_events()),
+            Self::Traces(traces) => Self::Traces(traces.strip_opaque_custom_events()),
+        }
+    }
 }
 
 /// One observed event and the stage that produced it.
@@ -605,32 +653,128 @@ fn upgrade_legacy_value(value: &mut Value) -> Result<(), serde_json::Error> {
 mod tests {
     use super::*;
 
+    fn filter_test_events() -> [EventRecord; 4] {
+        serde_json::from_value(serde_json::json!([
+            {"source": {"kind": "UserProgram", "index": 0}, "event": {"kind": "Gate", "gate_name": "H", "qubits": [0]}},
+            {"source": {"kind": "UserProgram", "index": 1}, "event": {"kind": "Custom", "payload": {"kind": "OpaquePayload", "tag": "0x1", "data": ""}}},
+            {"source": {"kind": "UserProgram", "index": 2}, "event": {"kind": "Custom", "payload": {"kind": "KeyValuePairPayload", "data": {"name": "test"}}}},
+            {"source": {"kind": "Runtime", "start_time": 5, "end_time": 5}, "event": {"kind": "FutureResult", "result_id": 42, "outcome": 1}}
+        ]))
+        .unwrap()
+    }
+
     #[test]
     fn custom_event_filters_preserve_other_events_and_the_original() {
-        let trace = parse_trace_value(serde_json::json!({
-            "schema_version": SCHEMA_VERSION,
-            "events": [
-                {"source": {"kind": "UserProgram", "index": 0}, "event": {"kind": "Gate", "gate_name": "H", "qubits": [0]}},
-                {"source": {"kind": "UserProgram", "index": 1}, "event": {"kind": "Custom", "payload": {"kind": "OpaquePayload", "tag": "0x1", "data": ""}}},
-                {"source": {"kind": "UserProgram", "index": 2}, "event": {"kind": "FutureRead", "result_id": 42}},
-                {"source": {"kind": "UserProgram", "index": 3}, "event": {"kind": "Custom", "payload": {"kind": "KeyValuePairPayload", "data": {"name": "test"}}}},
-                {"source": {"kind": "Runtime", "start_time": 5, "end_time": 5}, "event": {"kind": "FutureResult", "result_id": 42, "outcome": 1}}
-            ]
-        })).unwrap();
+        let [gate, opaque, kv, result] = filter_test_events();
+        let trace = Trace {
+            schema_version: SchemaVersion::V0_2_0,
+            events: vec![gate.clone(), opaque, kv.clone(), result.clone()],
+            shot: Some(7),
+        };
         let original = trace.clone();
-        let without_custom = trace.strip_custom_events();
-        let without_opaque = trace.strip_opaque_custom_events();
-        assert_eq!(without_custom.schema_version, trace.schema_version);
-        assert_eq!(without_opaque.schema_version, trace.schema_version);
         assert_eq!(
-            without_custom.events,
-            [0, 2, 4].map(|i| trace.events[i].clone())
+            trace.strip_custom_events(),
+            Trace {
+                schema_version: SchemaVersion::V0_2_0,
+                events: vec![gate.clone(), result.clone()],
+                shot: Some(7),
+            }
         );
         assert_eq!(
-            without_opaque.events,
-            [0, 2, 3, 4].map(|i| trace.events[i].clone())
+            trace.strip_opaque_custom_events(),
+            Trace {
+                schema_version: SchemaVersion::V0_2_0,
+                events: vec![gate, kv, result],
+                shot: Some(7),
+            }
         );
         assert_eq!(trace, original);
+    }
+
+    #[test]
+    fn collection_custom_event_filters_preserve_traces_and_the_original() {
+        let [gate, opaque, kv, result] = filter_test_events();
+        let traces = Traces {
+            schema_version: SchemaVersion::V0_2_0,
+            traces: vec![
+                TraceData {
+                    events: vec![gate.clone(), opaque, kv.clone(), result.clone()],
+                    shot: Some(7),
+                },
+                TraceData {
+                    events: vec![],
+                    shot: None,
+                },
+            ],
+        };
+        let original = traces.clone();
+        assert_eq!(
+            traces.strip_custom_events(),
+            Traces {
+                schema_version: SchemaVersion::V0_2_0,
+                traces: vec![
+                    TraceData {
+                        events: vec![gate.clone(), result.clone()],
+                        shot: Some(7),
+                    },
+                    TraceData {
+                        events: vec![],
+                        shot: None,
+                    },
+                ],
+            }
+        );
+        assert_eq!(
+            traces.strip_opaque_custom_events(),
+            Traces {
+                schema_version: SchemaVersion::V0_2_0,
+                traces: vec![
+                    TraceData {
+                        events: vec![gate, kv, result],
+                        shot: Some(7),
+                    },
+                    TraceData {
+                        events: vec![],
+                        shot: None,
+                    },
+                ],
+            }
+        );
+        assert_eq!(traces, original);
+    }
+
+    #[test]
+    fn trace_document_filters_preserve_each_document_shape() {
+        let [gate, opaque, kv, result] = filter_test_events();
+        let trace = Trace {
+            schema_version: SchemaVersion::V0_2_0,
+            events: vec![gate, opaque, kv, result],
+            shot: None,
+        };
+        let traces = Traces {
+            schema_version: SchemaVersion::V0_2_0,
+            traces: vec![TraceData {
+                events: trace.events.clone(),
+                shot: Some(7),
+            }],
+        };
+
+        assert_eq!(
+            TraceDocument::Trace(trace.clone()).strip_custom_events(),
+            TraceDocument::Trace(trace.strip_custom_events())
+        );
+        assert_eq!(
+            TraceDocument::Trace(trace.clone()).strip_opaque_custom_events(),
+            TraceDocument::Trace(trace.strip_opaque_custom_events())
+        );
+        assert_eq!(
+            TraceDocument::Traces(traces.clone()).strip_custom_events(),
+            TraceDocument::Traces(traces.strip_custom_events())
+        );
+        assert_eq!(
+            TraceDocument::Traces(traces.clone()).strip_opaque_custom_events(),
+            TraceDocument::Traces(traces.strip_opaque_custom_events())
+        );
     }
 
     #[test]
@@ -1098,7 +1242,15 @@ mod tests {
             assert_eq!(trace.strip_opaque_custom_events().shot, Some(shot));
             let collection = serde_json::json!({"schema_version": SCHEMA_VERSION, "traces": [{"shot": shot, "events": []}]});
             let parsed = parse_trace_document_value(collection.clone()).unwrap();
-            assert_eq!(serde_json::to_value(parsed).unwrap(), collection);
+            let TraceDocument::Traces(traces) = &parsed else {
+                panic!("expected a trace collection");
+            };
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), collection);
+            assert_eq!(traces.strip_custom_events().traces[0].shot, Some(shot));
+            assert_eq!(
+                traces.strip_opaque_custom_events().traces[0].shot,
+                Some(shot)
+            );
         }
         let trace =
             parse_trace_value(serde_json::json!({"schema_version": SCHEMA_VERSION})).unwrap();

@@ -11,22 +11,51 @@ function opaqueRecord(tag, data = "Zg==") {
   };
 }
 
+const filterEvents = trace.createTrace([
+  { source: { kind: "UserProgram", index: 0 }, event: { kind: "Gate", gate_name: "H", qubits: [0] } },
+  opaqueRecord(1n),
+  { source: { kind: "UserProgram", index: 2 }, event: { kind: "Custom", payload: { kind: "KeyValuePairPayload", data: { name: "test" } } } },
+  { source: { kind: "Runtime", start_time: 5, end_time: 5 }, event: { kind: "FutureResult", result_id: 42, outcome: 1 } },
+]).events;
+const [gate, opaque, kv, result] = filterEvents;
+
 test("custom event filters preserve other events and the original", () => {
-  const document = trace.createTrace([
-    { source: { kind: "UserProgram", index: 0 }, event: { kind: "Gate", gate_name: "H", qubits: [0] } },
-    opaqueRecord(1n),
-    { source: { kind: "UserProgram", index: 2 }, event: { kind: "FutureRead", result_id: 42 } },
-    { source: { kind: "UserProgram", index: 3 }, event: { kind: "Custom", payload: { kind: "KeyValuePairPayload", data: { name: "test" } } } },
-    { source: { kind: "Runtime", start_time: 5, end_time: 5 }, event: { kind: "FutureResult", result_id: 42, outcome: 1 } },
+  const document = trace.createTrace(filterEvents);
+  const original = structuredClone(document);
+  assert.deepEqual(trace.stripCustomEvents(document), {
+    schema_version: document.schema_version,
+    events: [gate, result],
+  });
+  assert.deepEqual(trace.stripOpaqueCustomEvents(document), {
+    schema_version: document.schema_version,
+    events: [gate, kv, result],
+  });
+  assert.deepEqual(document.events, [gate, opaque, kv, result]);
+  assert.deepEqual(document, original);
+});
+
+test("custom event filters preserve collection shape and the original", () => {
+  const document = trace.createTraces([
+    {
+      shot: 7,
+      events: filterEvents,
+    },
+    { events: [] },
   ]);
   const original = structuredClone(document);
   assert.deepEqual(trace.stripCustomEvents(document), {
     schema_version: document.schema_version,
-    events: [0, 2, 4].map(i => document.events[i]),
+    traces: [
+      { shot: 7, events: [gate, result] },
+      { events: [] },
+    ],
   });
   assert.deepEqual(trace.stripOpaqueCustomEvents(document), {
     schema_version: document.schema_version,
-    events: [0, 2, 3, 4].map(i => document.events[i]),
+    traces: [
+      { shot: 7, events: [gate, kv, result] },
+      { events: [] },
+    ],
   });
   assert.deepEqual(document, original);
 });
@@ -745,6 +774,8 @@ test("shot survives constructors, serialization and filtering", () => {
     const collection = trace.createTraces([data]);
     assert.equal(trace.serializeTraceData(data).shot, shot);
     assert.equal(trace.parseTraceDocumentJson(JSON.stringify(trace.serializeTraces(collection))).traces[0].shot, shot);
+    assert.equal(trace.stripCustomEvents(collection).traces[0].shot, shot);
+    assert.equal(trace.stripOpaqueCustomEvents(collection).traces[0].shot, shot);
   }
   assert.equal(Object.hasOwn(trace.serializeTrace(trace.createTrace()), "shot"), false);
   assert.equal(Object.hasOwn(trace.serializeTraceData(trace.createTraceData()), "shot"), false);
