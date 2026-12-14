@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/Quantinuum/selene/compare/selene-formats-v0.2.1...selene-formats-v0.2.2) (2026-12-14)
+
+
+### Features
+
+* add trace filtering to Traces collections ([#286](https://github.com/Quantinuum/selene/issues/286)) ([f53178f](https://github.com/Quantinuum/selene/commit/f53178fa62855fdff854266cf3e83e6a8a79f561))
+
 ## [0.2.1](https://github.com/Quantinuum/selene/compare/selene-formats-v0.2.0...selene-formats-v0.2.1) (2026-12-11)
 
 
