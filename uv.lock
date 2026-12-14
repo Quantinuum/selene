@@ -2067,7 +2067,7 @@ dev = [{ name = "qir-qis", specifier = "~=0.1.10" }]
 
 [[package]]
 name = "selene-formats"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "selene-formats" }
 dependencies = [
     { name = "msgpack" },
