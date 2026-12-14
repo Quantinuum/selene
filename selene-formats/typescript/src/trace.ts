@@ -335,23 +335,29 @@ export function createTrace(
   });
 }
 
-function filterDocument<T extends Trace | Traces>(document: T, predicate: (record: EventRecord) => boolean): T {
+function filterDocument(document: TraceDocument, predicate: (record: EventRecord) => boolean): TraceDocument {
   if ("traces" in document) {
     return {
       ...document,
       traces: document.traces.map((trace) => ({ ...trace, events: trace.events.filter(predicate) })),
-    } as T;
+    };
   }
-  return { ...document, events: document.events.filter(predicate) } as T;
+  return { ...document, events: document.events.filter(predicate) };
 }
 
 /** Return a trace or collection without custom events, preserving event order. */
-export function stripCustomEvents<T extends Trace | Traces>(document: T): T {
+export function stripCustomEvents(document: Trace): Trace;
+export function stripCustomEvents(document: Traces): Traces;
+export function stripCustomEvents(document: TraceDocument): TraceDocument;
+export function stripCustomEvents(document: TraceDocument): TraceDocument {
   return filterDocument(document, ({ event }) => event.kind !== "Custom");
 }
 
 /** Return a trace or collection without opaque custom events, retaining metadata. */
-export function stripOpaqueCustomEvents<T extends Trace | Traces>(document: T): T {
+export function stripOpaqueCustomEvents(document: Trace): Trace;
+export function stripOpaqueCustomEvents(document: Traces): Traces;
+export function stripOpaqueCustomEvents(document: TraceDocument): TraceDocument;
+export function stripOpaqueCustomEvents(document: TraceDocument): TraceDocument {
   return filterDocument(document, ({ event }) =>
     event.kind !== "Custom" || event.payload.kind !== "OpaquePayload");
 }

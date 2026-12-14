@@ -121,6 +121,13 @@ def test_subclass_metadata_does_not_interfere_with_trace_validation():
     assert trace.model_dump() == expected
     assert json.loads(trace.model_dump_json()) == expected
     assert json.loads(Container(trace=trace).model_dump_json()) == {"trace": expected}
+    for filtered in (
+        trace.filter(lambda _record: True),
+        trace.strip_custom_events(),
+    ):
+        assert isinstance(filtered, NamedTrace)
+        assert filtered.name == "shot-0"
+        assert filtered is not trace
     trace.add_user_program_event(GateEvent(gate_name="H"), 0)
     trace.events[0].source.index = -1
     with pytest.raises(PydanticSerializationError, match="ValidationError"):
@@ -131,8 +138,27 @@ def test_collection_subclass_metadata_does_not_interfere_with_validation():
     class NamedTraces(Traces):
         name: str = Field(exclude=True)
 
-    document = NamedTraces(schema_version=SCHEMA_VERSION, traces=[], name="batch-0")
-    assert json.loads(document.model_dump_json()) == {
+    empty_document = NamedTraces(
+        schema_version=SCHEMA_VERSION, traces=[], name="batch-0"
+    )
+    assert json.loads(empty_document.model_dump_json()) == {
         "schema_version": SCHEMA_VERSION,
         "traces": [],
     }
+    trace = Trace(schema_version=SCHEMA_VERSION)
+    trace.add_user_program_event(GateEvent(gate_name="H"), 0)
+    original_trace = TraceData(shot=3, events=trace.events)
+    document = NamedTraces(
+        schema_version=SCHEMA_VERSION, traces=[original_trace], name="batch-0"
+    )
+    for filtered in (
+        document.filter(lambda _record: True),
+        document.strip_custom_events(),
+    ):
+        assert isinstance(filtered, NamedTraces)
+        assert filtered.name == "batch-0"
+        assert filtered is not document
+        assert filtered.traces is not document.traces
+        assert filtered.traces[0].shot == 3
+        assert filtered.traces[0] is not original_trace
+        assert filtered.traces[0].events == original_trace.events

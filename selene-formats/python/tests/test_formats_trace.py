@@ -7,8 +7,11 @@ from pydantic import ValidationError
 from selene_formats.trace import (
     MAX_SAFE_INTEGER,
     SCHEMA_VERSION,
+    CustomEvent,
     ErrorModelSource,
+    EventRecord,
     GateEvent,
+    KeyValuePairPayload,
     MeasurementEvent,
     OpaquePayload,
     ResetEvent,
@@ -82,99 +85,75 @@ def test_trace_document_parser_rejects_a_versionless_collection():
         parse_trace_document({"traces": []})
 
 
-def test_trace_collection_filters_preserve_shape_and_original():
-    document = parse_trace_document(
-        {
-            "schema_version": SCHEMA_VERSION,
-            "traces": [
-                {
-                    "shot": 7,
-                    "events": [
-                        {
-                            "source": {"kind": "UserProgram", "index": 0},
-                            "event": {
-                                "kind": "Gate",
-                                "gate_name": "H",
-                                "qubits": [0],
-                            },
-                        },
-                        {
-                            "source": {
-                                "kind": "Runtime",
-                                "start_time": 1,
-                                "end_time": 2,
-                            },
-                            "event": {
-                                "kind": "Custom",
-                                "payload": {
-                                    "kind": "OpaquePayload",
-                                    "tag": "0x1",
-                                    "data": "",
-                                },
-                            },
-                        },
-                        {
-                            "source": {"kind": "ErrorModel", "index": 2},
-                            "event": {
-                                "kind": "Custom",
-                                "payload": {
-                                    "kind": "KeyValuePairPayload",
-                                    "data": {"name": "test"},
-                                },
-                            },
-                        },
-                        {
-                            "source": {
-                                "kind": "Simulator",
-                                "index": 3,
-                                "duration_ns": 4,
-                            },
-                            "event": {"kind": "Reset", "qubit": 0},
-                        },
-                    ],
-                },
-                {"events": []},
+@pytest.mark.parametrize("collection", [False, True])
+@pytest.mark.parametrize(
+    ("method", "expected"),
+    [
+        ("filter", [("UserProgram", "Gate")]),
+        ("strip_custom_events", [("UserProgram", "Gate"), ("Simulator", "Reset")]),
+        (
+            "strip_opaque_custom_events",
+            [
+                ("UserProgram", "Gate"),
+                ("ErrorModel", "Custom"),
+                ("Simulator", "Reset"),
             ],
-        }
-    )
-    assert isinstance(document, Traces)
+        ),
+        ("get_runtime_trace", [("Runtime", "Custom")]),
+        ("get_user_program_trace", [("UserProgram", "Gate")]),
+        ("get_error_model_trace", [("ErrorModel", "Custom")]),
+        ("get_simulator_trace", [("Simulator", "Reset")]),
+    ],
+)
+def test_trace_filters_preserve_shape_and_original(collection, method, expected):
+    events = [
+        EventRecord(
+            source=UserProgramSource(index=0),
+            event=GateEvent(gate_name="H", qubits=[0]),
+        ),
+        EventRecord(
+            source=RuntimeSource(start_time=1, end_time=2),
+            event=CustomEvent(payload=OpaquePayload(tag=1, data=b"")),
+        ),
+        EventRecord(
+            source=ErrorModelSource(index=2),
+            event=CustomEvent(payload=KeyValuePairPayload(data={"name": "test"})),
+        ),
+        EventRecord(
+            source=SimulatorSource(index=3, duration_ns=4),
+            event=ResetEvent(qubit=0),
+        ),
+    ]
+    if collection:
+        document = Traces(
+            schema_version=SCHEMA_VERSION,
+            traces=[TraceData(shot=7, events=events), TraceData()],
+        )
+    else:
+        document = Trace(schema_version=SCHEMA_VERSION, shot=7, events=events)
     original = document.model_copy(deep=True)
-    results = {
-        "filter": document.filter(lambda record: record.event.kind == "Gate"),
-        "strip_custom_events": document.strip_custom_events(),
-        "strip_opaque_custom_events": document.strip_opaque_custom_events(),
-        "get_runtime_trace": document.get_runtime_trace(),
-        "get_user_program_trace": document.get_user_program_trace(),
-        "get_error_model_trace": document.get_error_model_trace(),
-        "get_simulator_trace": document.get_simulator_trace(),
-    }
-    expected = {
-        "filter": [("UserProgram", "Gate")],
-        "strip_custom_events": [
-            ("UserProgram", "Gate"),
-            ("Simulator", "Reset"),
-        ],
-        "strip_opaque_custom_events": [
-            ("UserProgram", "Gate"),
-            ("ErrorModel", "Custom"),
-            ("Simulator", "Reset"),
-        ],
-        "get_runtime_trace": [("Runtime", "Custom")],
-        "get_user_program_trace": [("UserProgram", "Gate")],
-        "get_error_model_trace": [("ErrorModel", "Custom")],
-        "get_simulator_trace": [("Simulator", "Reset")],
-    }
+    result = (
+        document.filter(lambda record: record.event.kind == "Gate")
+        if method == "filter"
+        else getattr(document, method)()
+    )
+    result_events = result.traces[0].events if collection else result.events
 
-    for name, result in results.items():
-        assert result.schema_version == SCHEMA_VERSION
+    assert result.schema_version == SCHEMA_VERSION
+    assert (result.traces[0].shot if collection else result.shot) == 7
+    assert [
+        (record.source.kind, record.event.kind) for record in result_events
+    ] == expected
+    assert result_events is not (
+        document.traces[0].events if collection else document.events
+    )
+    if collection:
         assert len(result.traces) == 2
-        assert [trace.shot for trace in result.traces] == [7, None]
-        assert [
-            (record.source.kind, record.event.kind)
-            for record in result.traces[0].events
-        ] == expected[name]
+        assert result.traces[0] is not document.traces[0]
+        assert result.traces[1].shot is None
         assert result.traces[1].events == []
-        assert parse_trace_document_json(result.model_dump_json()) == result
+        assert result.traces[1] is not document.traces[1]
+    assert parse_trace_document_json(result.model_dump_json()) == result
 
     assert document == original
 
@@ -392,29 +371,25 @@ def test_shot_round_trip_and_filters(shot):
     serialized = trace.model_dump(mode="json")
     assert ("shot" in serialized) == (shot is not None)
     assert parse_trace_json(trace.model_dump_json()).shot == shot
-    for filtered in (
-        trace.strip_custom_events(),
-        trace.strip_opaque_custom_events(),
-        trace.get_runtime_trace(),
-        trace.get_user_program_trace(),
-        trace.get_error_model_trace(),
-        trace.get_simulator_trace(),
-        trace.clear_simulator_perf_timing(),
-    ):
+    trace_methods = [
+        "strip_custom_events",
+        "strip_opaque_custom_events",
+        "get_runtime_trace",
+        "get_user_program_trace",
+        "get_error_model_trace",
+        "get_simulator_trace",
+        "clear_simulator_perf_timing",
+    ]
+    for method in trace_methods:
+        filtered = getattr(trace, method)()
         assert filtered.shot == shot
     data = TraceData(shot=shot)
     collection = Traces(schema_version=SCHEMA_VERSION, traces=[data])
     assert (
         parse_trace_document(collection.model_dump(mode="json")).traces[0].shot == shot
     )
-    for filtered in (
-        collection.strip_custom_events(),
-        collection.strip_opaque_custom_events(),
-        collection.get_runtime_trace(),
-        collection.get_user_program_trace(),
-        collection.get_error_model_trace(),
-        collection.get_simulator_trace(),
-    ):
+    for method in trace_methods[:-1]:
+        filtered = getattr(collection, method)()
         assert filtered.traces[0].shot == shot
 
 

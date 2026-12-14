@@ -19,7 +19,7 @@ from pydantic import (
     model_serializer,
 )
 from pydantic_core import core_schema
-from typing_extensions import TypeAliasType
+from typing_extensions import Self, TypeAliasType
 
 SCHEMA_VERSION: Literal["0.2.0"] = "0.2.0"
 MAX_UINT64 = 2**64 - 1
@@ -298,31 +298,40 @@ class EventRecord(BaseModel):
 _EVENT_RECORDS_ADAPTER = TypeAdapter(list[EventRecord])
 
 
-def _is_not_custom_event(record: EventRecord) -> bool:
-    return not isinstance(record.event, CustomEvent)
+class _TraceFilterMixin:
+    def filter(self, predicate: Callable[[EventRecord], bool]) -> Self:
+        raise NotImplementedError
 
+    def strip_custom_events(self) -> Self:
+        """Return a trace document without custom events."""
+        return self.filter(lambda record: not isinstance(record.event, CustomEvent))
 
-def _is_not_opaque_custom_event(record: EventRecord) -> bool:
-    return not (
-        isinstance(record.event, CustomEvent)
-        and isinstance(record.event.payload, OpaquePayload)
-    )
+    def strip_opaque_custom_events(self) -> Self:
+        """Return a trace document without opaque custom events."""
+        return self.filter(
+            lambda record: (
+                not (
+                    isinstance(record.event, CustomEvent)
+                    and isinstance(record.event.payload, OpaquePayload)
+                )
+            )
+        )
 
+    def get_runtime_trace(self) -> Self:
+        """Return a trace document containing runtime events."""
+        return self.filter(lambda record: isinstance(record.source, RuntimeSource))
 
-def _is_runtime_event(record: EventRecord) -> bool:
-    return isinstance(record.source, RuntimeSource)
+    def get_user_program_trace(self) -> Self:
+        """Return a trace document containing user-program events."""
+        return self.filter(lambda record: isinstance(record.source, UserProgramSource))
 
+    def get_error_model_trace(self) -> Self:
+        """Return a trace document containing error-model events."""
+        return self.filter(lambda record: isinstance(record.source, ErrorModelSource))
 
-def _is_user_program_event(record: EventRecord) -> bool:
-    return isinstance(record.source, UserProgramSource)
-
-
-def _is_error_model_event(record: EventRecord) -> bool:
-    return isinstance(record.source, ErrorModelSource)
-
-
-def _is_simulator_event(record: EventRecord) -> bool:
-    return isinstance(record.source, SimulatorSource)
+    def get_simulator_trace(self) -> Self:
+        """Return a trace document containing simulator events."""
+        return self.filter(lambda record: isinstance(record.source, SimulatorSource))
 
 
 class TraceData(BaseModel):
@@ -351,7 +360,7 @@ class TraceData(BaseModel):
 _TRACE_DATA_LIST_ADAPTER = TypeAdapter(list[TraceData])
 
 
-class Trace(BaseModel):
+class Trace(_TraceFilterMixin, BaseModel):
     """A serializable Selene trace conforming to protocol version 0.2.0."""
 
     model_config = ConfigDict(extra="forbid")
@@ -410,30 +419,13 @@ class Trace(BaseModel):
             )
         )
 
-    def filter(self, predicate: Callable[[EventRecord], bool]) -> "Trace":
-        return type(self)(
-            schema_version=SCHEMA_VERSION,
-            shot=self.shot,
-            events=list(filter(predicate, self.events)),
+    def filter(self, predicate: Callable[[EventRecord], bool]) -> Self:
+        return self.model_copy(
+            update={
+                "schema_version": SCHEMA_VERSION,
+                "events": [record for record in self.events if predicate(record)],
+            }
         )
-
-    def strip_custom_events(self) -> "Trace":
-        return self.filter(_is_not_custom_event)
-
-    def strip_opaque_custom_events(self) -> "Trace":
-        return self.filter(_is_not_opaque_custom_event)
-
-    def get_runtime_trace(self) -> "Trace":
-        return self.filter(_is_runtime_event)
-
-    def get_user_program_trace(self) -> "Trace":
-        return self.filter(_is_user_program_event)
-
-    def get_error_model_trace(self) -> "Trace":
-        return self.filter(_is_error_model_event)
-
-    def get_simulator_trace(self) -> "Trace":
-        return self.filter(_is_simulator_event)
 
     def clear_simulator_perf_timing(self) -> "Trace":
         """Return a copy with simulator event durations set to zero."""
@@ -454,7 +446,7 @@ class Trace(BaseModel):
         )
 
 
-class Traces(BaseModel):
+class Traces(_TraceFilterMixin, BaseModel):
     """A versioned collection of trace data."""
 
     model_config = ConfigDict(extra="forbid")
@@ -474,42 +466,20 @@ class Traces(BaseModel):
         )
         return handler(self)
 
-    def filter(self, predicate: Callable[[EventRecord], bool]) -> "Traces":
+    def filter(self, predicate: Callable[[EventRecord], bool]) -> Self:
         """Return a collection containing only events matching the predicate."""
-        return type(self)(
-            schema_version=SCHEMA_VERSION,
-            traces=[
-                TraceData(
-                    shot=trace.shot,
-                    events=list(filter(predicate, trace.events)),
-                )
-                for trace in self.traces
-            ],
+        return self.model_copy(
+            update={
+                "schema_version": SCHEMA_VERSION,
+                "traces": [
+                    TraceData(
+                        shot=trace.shot,
+                        events=[record for record in trace.events if predicate(record)],
+                    )
+                    for trace in self.traces
+                ],
+            }
         )
-
-    def strip_custom_events(self) -> "Traces":
-        """Return a collection without custom events."""
-        return self.filter(_is_not_custom_event)
-
-    def strip_opaque_custom_events(self) -> "Traces":
-        """Return a collection without opaque custom events."""
-        return self.filter(_is_not_opaque_custom_event)
-
-    def get_runtime_trace(self) -> "Traces":
-        """Return a collection containing runtime events."""
-        return self.filter(_is_runtime_event)
-
-    def get_user_program_trace(self) -> "Traces":
-        """Return a collection containing user-program events."""
-        return self.filter(_is_user_program_event)
-
-    def get_error_model_trace(self) -> "Traces":
-        """Return a collection containing error-model events."""
-        return self.filter(_is_error_model_event)
-
-    def get_simulator_trace(self) -> "Traces":
-        """Return a collection containing simulator events."""
-        return self.filter(_is_simulator_event)
 
 
 TraceDocument = Trace | Traces
